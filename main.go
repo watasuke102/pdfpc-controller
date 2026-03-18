@@ -31,15 +31,15 @@ func main() {
 	flag.IntVar(&port, "p", 8080, "port")
 	flag.Parse()
 
-	args := flag.Args()
-	if len(args) < 1 {
-		fmt.Println("Usage: pdfpc-controller [-p <port>] <pdf_path>")
+	givenArgs := flag.Args()
+	if len(givenArgs) < 1 {
+		fmt.Println("Usage: pdfpc-controller [-p <port>] <pdf_path> [pdfpc options]")
 		os.Exit(1)
 	}
-	pdfPath := args[0]
+	args := append([]string{"-w", "both"}, givenArgs...)
 
 	go func() {
-		cmd := exec.Command("pdfpc", pdfPath)
+		cmd := exec.Command("pdfpc", args...)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
