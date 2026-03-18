@@ -12,13 +12,47 @@
         height: 100dvh;
         display: grid;
         grid-template-columns: 1fr;
-        grid-template-rows: 40% 60%;
+        grid-template-rows: 7% 1fr;
         gap: 18px;
         align-items: center;
         justify-content: center;
         overflow: hidden;
         font-family: sans-serif;
         background-color: #1a1a1a;
+      }
+      .main {
+        height: 100%;
+      }
+      #normalMode {
+        display: grid;
+        grid-template-rows: 30% 70%;
+        gap: 18px;
+        height: 100%;
+      }
+      #pointerMode {
+        display: none;
+      }
+      #pointerMode.active {
+        display: grid;
+        grid-template-rows: auto 1fr;
+        gap: 10px;
+        height: 100%;
+      }
+      .pointer-controls {
+        display: grid;
+        grid-template-columns: auto 1fr auto auto;
+        gap: 10px;
+        align-items: center;
+        margin-inline: 12px;
+        color: #abb2bf;
+      }
+      .pointer-controls input[type="range"] {
+        width: 100%;
+      }
+      #speedValue {
+        font-size: 0.95rem;
+        min-width: 5.5rem;
+        text-align: right;
       }
       button {
         width: 100%;
@@ -33,18 +67,271 @@
       button:active {
         transform: scale(0.98);
       }
-      .prev {
+      .primary {
+        color: #282c34;
+        background-color: #98c379;
+      }
+      .secondary {
         color: #abb2bf;
         background-color: #282c34;
       }
-      .next {
-        color: #282c34;
+      .trackpad {
+        width: 100%;
+        height: 100%;
         background-color: #98c379;
+        touch-action: none;
+        user-select: none;
       }
     </style>
   </head>
   <body>
-    <button class="prev" onclick="fetch('/prev')">PREV</button>
-    <button class="next" onclick="fetch('/next')">NEXT</button>
+    <button id="switchButton" class="secondary" type="button">Switch</button>
+    <div class="main">
+      <div id="normalMode">
+        <button
+          class="secondary"
+          type="button"
+          onclick="fetch('/prev', { method: 'POST' })"
+        >
+          PREV
+        </button>
+        <button
+          class="primary"
+          type="button"
+          onclick="fetch('/next', { method: 'POST' })"
+        >
+          NEXT
+        </button>
+      </div>
+      <div id="pointerMode">
+        <div class="pointer-controls">
+          <span>SLOW</span>
+          <input
+            id="speedSlider"
+            type="range"
+            min="-4000"
+            max="4000"
+            value="0"
+            step="100"
+            aria-label="FULL_SCALE_SPEED_PX_PER_SEC adjustment"
+          />
+          <span>FAST</span>
+          <span id="speedValue">0</span>
+        </div>
+        <div id="trackpad" class="trackpad" aria-label="Pointer trackpad"></div>
+      </div>
+    </div>
+
+    <script>
+      const switchButton = document.getElementById("switchButton");
+      const normalMode = document.getElementById("normalMode");
+      const pointerMode = document.getElementById("pointerMode");
+      const trackpad = document.getElementById("trackpad");
+      const speedSlider = document.getElementById("speedSlider");
+      const speedValue = document.getElementById("speedValue");
+
+      let pointerEnabled = false;
+      let pointerActive = false;
+      let activePointerId = null;
+      let lastX = 0;
+      let lastY = 0;
+      let lastMoveAt = 0;
+      let lastSentAt = 0;
+      let fullScaleAdjustment = 0;
+
+      const SEND_INTERVAL_MS = 20;
+      const BASE_FULL_SCALE_SPEED_PX_PER_SEC = 11000;
+      const DEAD_ZONE_SPEED_PX_PER_SEC = 20;
+      const DEBUG =
+        new URLSearchParams(window.location.search).get("debug") === "1";
+
+      function debugLog(...args) {
+        if (!DEBUG) {
+          return;
+        }
+        console.log("[pointer]", ...args);
+      }
+
+      function clamp(v, min, max) {
+        return Math.max(min, Math.min(max, v));
+      }
+
+      function getFullScaleSpeedPxPerSec() {
+        return Math.max(
+          200,
+          BASE_FULL_SCALE_SPEED_PX_PER_SEC - fullScaleAdjustment,
+        );
+      }
+
+      function updateSpeedLabel() {
+        speedValue.textContent = String(fullScaleAdjustment);
+      }
+
+      function updateModeUI() {
+        if (pointerEnabled) {
+          normalMode.style.display = "none";
+          pointerMode.classList.add("active");
+          return;
+        }
+
+        normalMode.style.display = "grid";
+        pointerMode.classList.remove("active");
+        pointerActive = false;
+      }
+
+      async function sendPointer(dx, dy) {
+        try {
+          debugLog("send", { x: dx, y: dy });
+          await fetch("/pointer", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ x: dx, y: dy }),
+          });
+        } catch {
+          // ignore transient network errors on rapid pointer updates
+        }
+      }
+
+      function processMove(clientX, clientY) {
+        if (!pointerEnabled || !pointerActive) {
+          return;
+        }
+
+        const now = performance.now();
+        const dtMs = now - lastMoveAt;
+        if (dtMs <= 0) {
+          return;
+        }
+
+        const deltaX = clientX - lastX;
+        const deltaY = clientY - lastY;
+        const dtSec = dtMs / 1000;
+        const speedX = deltaX / dtSec;
+        const speedY = deltaY / dtSec;
+
+        lastX = clientX;
+        lastY = clientY;
+        lastMoveAt = now;
+
+        const speedMagnitude = Math.hypot(speedX, speedY);
+        if (speedMagnitude < DEAD_ZONE_SPEED_PX_PER_SEC) {
+          return;
+        }
+
+        const fullScaleSpeed = getFullScaleSpeedPxPerSec();
+        const dx = clamp(speedX / fullScaleSpeed, -1, 1);
+        const dy = clamp(speedY / fullScaleSpeed, -1, 1);
+
+        if (now - lastSentAt < SEND_INTERVAL_MS) {
+          return;
+        }
+        lastSentAt = now;
+
+        sendPointer(dx, dy);
+      }
+
+      function beginPointer(clientX, clientY) {
+        if (!pointerEnabled) {
+          return;
+        }
+        pointerActive = true;
+        lastX = clientX;
+        lastY = clientY;
+        lastMoveAt = performance.now();
+        debugLog("begin", { x: clientX, y: clientY });
+      }
+
+      function endPointer() {
+        pointerActive = false;
+        activePointerId = null;
+        lastMoveAt = 0;
+        debugLog("end");
+      }
+
+      switchButton.addEventListener("click", () => {
+        pointerEnabled = !pointerEnabled;
+        updateModeUI();
+        debugLog("mode", pointerEnabled ? "pointer" : "buttons");
+      });
+
+      speedSlider.addEventListener("input", () => {
+        fullScaleAdjustment = Number(speedSlider.value);
+        updateSpeedLabel();
+        debugLog("speed-adjust", {
+          adjustment: fullScaleAdjustment,
+          fullScale: getFullScaleSpeedPxPerSec(),
+        });
+      });
+
+      if (window.PointerEvent) {
+        trackpad.addEventListener("pointerdown", (event) => {
+          if (activePointerId !== null && activePointerId !== event.pointerId) {
+            return;
+          }
+          activePointerId = event.pointerId;
+          beginPointer(event.clientX, event.clientY);
+          trackpad.setPointerCapture(event.pointerId);
+        });
+
+        trackpad.addEventListener(
+          "pointermove",
+          (event) => {
+            if (event.pointerId !== activePointerId) {
+              return;
+            }
+            event.preventDefault();
+            processMove(event.clientX, event.clientY);
+          },
+          { passive: false },
+        );
+
+        trackpad.addEventListener("pointerup", (event) => {
+          if (event.pointerId === activePointerId) {
+            endPointer();
+          }
+        });
+        trackpad.addEventListener("pointercancel", (event) => {
+          if (event.pointerId === activePointerId) {
+            endPointer();
+          }
+        });
+        trackpad.addEventListener("pointerleave", (event) => {
+          if (event.pointerId === activePointerId && event.buttons === 0) {
+            endPointer();
+          }
+        });
+      } else {
+        trackpad.addEventListener(
+          "touchstart",
+          (event) => {
+            const touch = event.touches[0];
+            if (!touch) {
+              return;
+            }
+            beginPointer(touch.clientX, touch.clientY);
+          },
+          { passive: false },
+        );
+
+        trackpad.addEventListener(
+          "touchmove",
+          (event) => {
+            event.preventDefault();
+            const touch = event.touches[0];
+            if (!touch) {
+              return;
+            }
+            processMove(touch.clientX, touch.clientY);
+          },
+          { passive: false },
+        );
+
+        trackpad.addEventListener("touchend", endPointer);
+        trackpad.addEventListener("touchcancel", endPointer);
+      }
+
+      updateSpeedLabel();
+      updateModeUI();
+    </script>
   </body>
 </html>
