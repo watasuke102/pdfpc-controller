@@ -61,15 +61,6 @@ func main() {
 	}
 	args := append([]string{"-w", "both"}, givenArgs...)
 
-	go func() {
-		cmd := exec.Command("pdfpc", args...)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			fmt.Printf("pdfpc exited: %v\n", err)
-		}
-	}()
-
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, htmlContent)
@@ -110,7 +101,16 @@ func main() {
 
 	port_str := fmt.Sprintf(":%d", port)
 	fmt.Printf("Web server started at http://localhost%s\n", port_str)
-	if err := http.ListenAndServe(port_str, nil); err != nil {
-		fmt.Printf("Server error: %v\n", err)
+	go func() {
+		if err := http.ListenAndServe(port_str, nil); err != nil {
+			fmt.Printf("Server error: %v\n", err)
+		}
+	}()
+
+	cmd := exec.Command("pdfpc", args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Printf("pdfpc exited: %v\n", err)
 	}
 }
